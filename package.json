@@ -1,0 +1,50 @@
+{
+  "name": "modaco-promotion-api",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "tsx watch src/api/server.ts",
+    "dev:worker": "tsx watch src/workers/main.ts",
+    "build": "tsc -p tsconfig.build.json",
+    "start": "node dist/api/server.js",
+    "start:worker": "node dist/workers/main.js",
+    "db:migrate": "tsx src/cli/migrate.ts",
+    "db:seed": "tsx src/cli/seed.ts",
+    "generate:vendor": "tsx src/cli/generate-vendor.ts",
+    "demo:ingest": "tsx src/cli/demo-ingest.ts",
+    "demo:flash": "tsx src/cli/demo-flash.ts",
+    "test": "vitest run",
+    "test:unit": "vitest run tests/unit",
+    "test:integration": "vitest run tests/integration",
+    "lint": "eslint .",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "bullmq": "^6.1.2",
+    "csv-parse": "^7.0.2",
+    "drizzle-orm": "^0.45.2",
+    "express": "^5.2.1",
+    "pg": "^8.23.0",
+    "pg-copy-streams": "^7.0.0",
+    "redis": "^6.2.1",
+    "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^24.10.0",
+    "@types/pg": "^8.15.6",
+    "@types/pg-copy-streams": "^1.2.5",
+    "@types/supertest": "^6.0.3",
+    "eslint": "^9.39.0",
+    "supertest": "^7.1.4",
+    "tsx": "^4.20.6",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.46.2",
+    "vitest": "^4.1.11"
+  },
+  "packageManager": "pnpm@11.19.0"
+}

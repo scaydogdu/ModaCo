@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: modaco
+          POSTGRES_USER: modaco
+          POSTGRES_PASSWORD: modaco
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U modaco" --health-interval 2s
+          --health-timeout 2s --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 2s
+          --health-timeout 2s --health-retries 20
+    env:
+      DATABASE_URL: postgres://modaco:modaco@localhost:5432/modaco
+      REDIS_URL: redis://localhost:6379
+      CURSOR_SECRET: ci-cursor-secret-at-least-16
+      RUN_INTEGRATION: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.19.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm db:migrate
+      - run: pnpm test
+      - run: pnpm build

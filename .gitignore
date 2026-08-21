@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.env
+storage/uploads/*
+!storage/uploads/.gitkeep
+benchmark-results/*.json
+coverage/
+.DS_Store
