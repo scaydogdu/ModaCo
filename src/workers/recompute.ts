@@ -21,6 +21,42 @@ interface ProductRow {
   id: string;
   category_id: string;
   base_price: string;
+  source_version: string;
+}
+
+export interface ProjectionValue {
+  id: string;
+  price: string;
+  promotionId: string | null;
+  sourceVersion: string;
+}
+
+export async function applyProjectionValues(
+  client: pg.PoolClient,
+  values: readonly ProjectionValue[],
+  requestedEpoch: string
+): Promise<string[]> {
+  if (!values.length) return [];
+  const updated = await client.query<{ id: string }>(
+    `UPDATE products p
+        SET effective_price = v.price,
+            applied_promotion_id = v.promotion_id,
+            pricing_epoch = $2::bigint,
+            updated_at = now()
+       FROM jsonb_to_recordset($1::jsonb)
+            AS v(id bigint, price bigint, promotion_id bigint, source_version bigint)
+      WHERE p.id = v.id
+        AND p.pricing_epoch <= $2::bigint
+        AND p.source_version = v.source_version
+      RETURNING p.id::text`,
+    [JSON.stringify(values.map((value) => ({
+      id: value.id,
+      price: value.price,
+      promotion_id: value.promotionId,
+      source_version: value.sourceVersion
+    }))), requestedEpoch]
+  );
+  return updated.rows.map((row) => row.id);
 }
 
 async function claimJob(client: pg.PoolClient, id: string, leaseToken: string): Promise<JobRow | null> {
@@ -31,6 +67,11 @@ async function claimJob(client: pg.PoolClient, id: string, leaseToken: string): 
       WHERE id = $1
         AND (status IN ('pending', 'failed')
           OR (status = 'running' AND lease_expires_at < now()))
+        AND NOT EXISTS (
+          SELECT 1 FROM processed_events pe
+           WHERE pe.consumer_name = 'pricing-worker'
+             AND pe.event_id = pricing_recompute_jobs.event_id
+        )
       RETURNING id::text, event_id::text, promotion_id::text, requested_epoch::text,
                 scope_type, scope_id::text, last_product_id::text, status`,
     [id, leaseToken]
@@ -43,11 +84,10 @@ export async function recomputeProjection(jobId: string): Promise<void> {
   const initial = await withTransaction((client) => claimJob(client, jobId, leaseToken));
   if (!initial) return;
   let lastId = initial.last_product_id;
-  const invalidated: string[] = [];
 
   try {
     while (true) {
-      const processed = await withTransaction(async (client) => {
+      const batch = await withTransaction(async (client) => {
         const current = await client.query<JobRow>(
           `SELECT id::text, event_id::text, promotion_id::text, requested_epoch::text,
                   scope_type, scope_id::text, last_product_id::text, status
@@ -57,9 +97,9 @@ export async function recomputeProjection(jobId: string): Promise<void> {
           [jobId, leaseToken]
         );
         const job = current.rows[0];
-        if (!job || job.status === "completed") return [] as string[];
+        if (!job || job.status === "completed") return { done: true, updatedIds: [] as string[] };
         const products = await client.query<ProductRow>(
-          `SELECT p.id::text, p.category_id::text, p.base_price::text
+          `SELECT p.id::text, p.category_id::text, p.base_price::text, p.source_version::text
              FROM products p
             WHERE p.id > $1
               AND (($2 = 'product' AND p.id = $3::bigint)
@@ -69,7 +109,7 @@ export async function recomputeProjection(jobId: string): Promise<void> {
             LIMIT 1000`,
           [lastId, job.scope_type, job.scope_id]
         );
-        if (!products.rowCount) return [] as string[];
+        if (!products.rowCount) return { done: true, updatedIds: [] as string[] };
         const inputs: ProductInput[] = products.rows.map((row) => ({
           id: row.id,
           categoryId: row.category_id,
@@ -83,23 +123,14 @@ export async function recomputeProjection(jobId: string): Promise<void> {
             categoryId: row.category_id,
             basePrice: BigInt(row.base_price)
           }, rules, now);
-          return { id: row.id, price: resolved.effectivePrice.toString(), promotionId: resolved.promotionId };
+          return {
+            id: row.id,
+            price: resolved.effectivePrice.toString(),
+            promotionId: resolved.promotionId,
+            sourceVersion: row.source_version
+          };
         });
-        await client.query(
-          `UPDATE products p
-              SET effective_price = v.price,
-                  applied_promotion_id = v.promotion_id,
-                  pricing_epoch = GREATEST(p.pricing_epoch, $2::bigint),
-                  updated_at = now()
-             FROM jsonb_to_recordset($1::jsonb)
-                  AS v(id bigint, price bigint, promotion_id bigint)
-            WHERE p.id = v.id`,
-          [JSON.stringify(values.map((value) => ({
-            id: value.id,
-            price: value.price,
-            promotion_id: value.promotionId
-          }))), job.requested_epoch]
-        );
+        const updatedIds = await applyProjectionValues(client, values, job.requested_epoch);
         lastId = products.rows.at(-1)!.id;
         await client.query(
           `UPDATE pricing_recompute_jobs
@@ -108,11 +139,12 @@ export async function recomputeProjection(jobId: string): Promise<void> {
             WHERE id = $1 AND lease_token = $2`,
           [jobId, leaseToken, lastId, products.rowCount]
         );
-        return products.rows.map((row) => row.id);
+        return { done: false, updatedIds };
       }, "REPEATABLE READ");
-      if (!processed.length) break;
-      invalidated.push(...processed);
-      await invalidateProducts(processed);
+      if (batch.updatedIds.length) {
+        await invalidateProducts(batch.updatedIds);
+      }
+      if (batch.done) break;
     }
 
     await withTransaction(async (client) => {

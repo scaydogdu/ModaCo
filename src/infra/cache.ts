@@ -19,10 +19,10 @@ export async function redis(): Promise<RedisClientType> {
   return client;
 }
 
-export async function getCachedProduct(id: string): Promise<unknown | null> {
+export async function getCachedProduct<T = unknown>(id: string): Promise<T | null> {
   try {
     const value = await (await redis()).get(`product:${id}`);
-    return value ? (JSON.parse(value) as unknown) : null;
+    return value ? (JSON.parse(value) as T) : null;
   } catch {
     return null;
   }

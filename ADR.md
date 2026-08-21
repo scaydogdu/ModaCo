@@ -43,7 +43,7 @@ The priorities are correctness under concurrent writes, bounded work, recoverabi
 
 ## Decision 3 — Commands are small; projection work is durable and fenced
 
-**Decision.** A promotion mutation updates the rule, increments a singleton pricing epoch, bumps its scope version, creates a recompute ledger row, and writes an outbox event in one transaction. Workers update products in keyset batches under `REPEATABLE READ`. Projection writes advance `pricing_epoch` monotonically, and readiness advances with `GREATEST` only after every job for that promotion/epoch completes.
+**Decision.** A promotion mutation updates the rule, increments a singleton pricing epoch, bumps its scope version, creates a recompute ledger row, and writes an outbox event in one transaction. Workers update products in keyset batches under `REPEATABLE READ`. Each projection update is conditional on `products.pricing_epoch <= requested_epoch` and equality with the `source_version` read for that product; a stale job cannot pair its price with a newer epoch or overwrite changed pricing inputs. Readiness advances with `GREATEST` only after every job for that promotion/epoch completes.
 
 **Why.** A synchronous 50,000-row update causes an unpredictable command latency and lock burst. A boolean “ready” can regress when overlapping jobs finish out of order; an epoch states what is ready.
 
@@ -51,9 +51,9 @@ The priorities are correctness under concurrent writes, bounded work, recoverabi
 
 ## Decision 4 — Ingest immutable blobs through resumable, application-priced chunks
 
-**Decision.** Upload a CSV to object storage (a mounted local adapter here), validate the exact header and SHA-256 identity, split it by quote-aware byte boundaries, and persist `(job_id, chunk_no)` ranges. Each worker claims one chunk with a token and expiry, performs blob I/O and parsing outside a transaction, then locks the lease/category/product rows in canonical order and applies the shared resolver before a guarded bulk upsert.
+**Decision.** Upload a CSV to object storage (a mounted local adapter here), submit the provider/client SHA-256 with the small job command, and validate only metadata plus the exact header in the HTTP path. The splitter's first worker invocation streams the full object once to verify that checksum, then splits it by quote-aware byte boundaries and persists `(job_id, chunk_no)` ranges. A continuation always resumes at a proven record boundary, so quote state is intentionally reset rather than persisted. Each chunk worker claims with a token and expiry, range-streams and parses outside a transaction, then locks the lease/category/product rows in canonical order and applies the shared resolver before a guarded bulk upsert.
 
-Source precedence is lexicographic `(vendor_sequence, vendor_updated_at, blob_sha256, row_ordinal)`. Duplicates within a chunk keep the greatest row ordinal. Failed chunks are resumed on the same logical job. The active-job uniqueness index excludes failed jobs, making a deliberate alternative recovery path possible while the retry endpoint remains preferred.
+Source precedence is lexicographic `(vendor_sequence, vendor_updated_at, blob_sha256, row_ordinal)`. Duplicates within a chunk keep the greatest row ordinal. The merge additionally requires the captured `source_version`, captured `product_version`, and a non-regressing `pricing_epoch`. Bounded batches use `jsonb_to_recordset` rather than COPY-to-staging: at 5,000 rows it keeps the guarded `ON CONFLICT` statement and transaction boundary explicit, so the unused COPY dependency was removed. Valid rows in a syntactically valid chunk proceed while invalid rows are counted. Structural parse/read failures retry three times, then the chunk enters `dead_letter` and only then makes the parent job failed. Manual retry resets that same ledger row. Immutable identity is an unconditional unique constraint, so failure never permits a competing job for the same object/checksum/configuration.
 
 **Why.** Loading 500,000 rows into memory or one transaction violates the serverless constraints. Raw `COPY` into products bypasses application pricing. Small descriptor messages and persisted byte checkpoints survive process death.
 
@@ -61,7 +61,7 @@ Source precedence is lexicographic `(vendor_sequence, vendor_updated_at, blob_sh
 
 ## Decision 5 — Transactional outbox and at-least-once delivery
 
-**Decision.** Domain transactions write `outbox_events`; a bounded relay claims with `FOR UPDATE SKIP LOCKED`, commits, publishes a deterministic event ID, then marks it published. Queue delivery is at-least-once. Job uniqueness, conditional updates, lease tokens, and `processed_events` make replay safe.
+**Decision.** Domain transactions write `outbox_events`; a bounded relay claims with `FOR UPDATE SKIP LOCKED`, commits, publishes a deterministic event ID, then marks it published. Queue delivery is at-least-once. Consumers check `processed_events` before dispatch and insert the marker in the same PostgreSQL transaction as final job/boundary effects where possible; job uniqueness, conditional updates and lease tokens remain the primary crash-window fences.
 
 **Why.** Publishing directly after a database commit loses work when the process dies in the gap; publishing before commit can expose uncommitted work. The outbox closes loss, while idempotent consumers handle the unavoidable publish/mark crash duplicate.
 
@@ -86,6 +86,8 @@ Source precedence is lexicographic `(vendor_sequence, vendor_updated_at, blob_sh
 | Chunk lease expires and old worker returns | D4 token-conditional final update |
 | Old vendor chunk finishes after a new one | D4 source-order guarded upsert |
 | Older recompute finishes after newer mutation | D3 monotonic epoch guard/readiness |
+| Product state or pricing input changes after a resolver snapshot | D3/D4 product/source-version comparisons reject the stale write |
+| Promotion commits while a chunk is being parsed | D4 final-transaction rule refresh plus pricing/source guards |
 | New product appears during a live sale | D1 resolves current category rule at insert |
 | CSV contains quoted newlines | D4 quote-aware splitter and unit test |
 | Client tampers with pagination state | D6 HMAC signature and query binding |
@@ -100,6 +102,7 @@ Source precedence is lexicographic `(vendor_sequence, vendor_updated_at, blob_sh
 - One 500,000-row transaction: unbounded memory/time/lock footprint and poor restart behavior.
 - “Exactly once” queue claims: unavailable; idempotent at-least-once processing is the accurate contract.
 - Global equality between a batch epoch and the current singleton: a later unrelated mutation can make valid earlier work retry forever; per-row monotonic guards are required.
+- COPY-to-staging for 5,000-row chunks: viable at larger batches, but `jsonb_to_recordset` keeps the source/version predicates in one reviewed upsert and measured within the worker memory budget.
 
 ## Production qualification, not a take-home gate
 

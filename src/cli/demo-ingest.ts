@@ -1,16 +1,29 @@
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
 import { writeFile, mkdir } from "node:fs/promises";
 import path from "node:path";
+import { resolveObjectPath } from "../app/ingest.js";
 
 const baseUrl = process.env.API_URL ?? "http://localhost:3000";
 const objectKey = process.env.OBJECT_KEY ?? "vendor-500k.csv";
 
+async function sha256(filePath: string): Promise<string> {
+  const hash = createHash("sha256");
+  await new Promise<void>((resolve, reject) => {
+    createReadStream(filePath).on("data", (chunk) => hash.update(chunk)).on("end", resolve).on("error", reject);
+  });
+  return hash.digest("hex");
+}
+
 async function main(): Promise<void> {
   const startedAt = Date.now();
+  const digest = await sha256(resolveObjectPath(objectKey));
   const created = await fetch(`${baseUrl}/ingest-jobs`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
       objectKey,
+      sha256: digest,
       vendorSequence: String(Date.now()),
       vendorUpdatedAt: new Date().toISOString(),
       pricingConfigVersion: "v1"

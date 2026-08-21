@@ -9,6 +9,7 @@ const schema = z.object({
   STORAGE_ROOT: z.string().default("./storage"),
   INGEST_CHUNK_ROWS: z.coerce.number().int().positive().default(5000),
   INGEST_SPLIT_BUDGET_MS: z.coerce.number().int().positive().default(150_000),
+  INGEST_MAX_ATTEMPTS: z.coerce.number().int().positive().default(3),
   PRODUCT_CACHE_TTL_SECONDS: z.coerce.number().int().positive().default(5),
   WORKER_CONCURRENCY: z.coerce.number().int().positive().default(4)
 });

@@ -37,6 +37,7 @@ const assignmentSchema = z.object({
 
 const ingestSchema = z.object({
   objectKey: z.string().min(1),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
   vendorSequence: money,
   vendorUpdatedAt: z.iso.datetime().transform((value) => new Date(value)),
   pricingConfigVersion: z.string().min(1).optional()
@@ -114,7 +115,9 @@ export function createApp() {
     const value = error as { message?: string; status?: number; code?: string };
     const status = value.status ?? (value.code === "23P01" || value.code === "23505" ? 409 : 500);
     if (status >= 500) console.error(error);
-    response.status(status).json({ error: value.message ?? "internal server error" });
+    response.status(status).json({
+      error: status >= 500 ? "internal_server_error" : (value.message ?? "request_failed")
+    });
   });
 
   return app;

@@ -52,7 +52,7 @@ Money is represented as decimal strings in integer minor units. Percentage value
 | `PUT` | `/promotions/:id/assignment` | Move a promotion to a product or category |
 | `POST` | `/promotions/:id/cancel` | Idempotently cancel and enqueue recomputation |
 | `GET` | `/promotions/:id` | Read authoritative rule and monotonic projection readiness |
-| `POST` | `/ingest-jobs` | Start ingestion of an immutable file under `storage/uploads/` |
+| `POST` | `/ingest-jobs` | Start ingestion using `objectKey`, provider/client `sha256`, vendor sequence/time, and optional pricing-config version |
 | `GET` | `/ingest-jobs/:id` | Inspect split/chunk progress and errors |
 | `POST` | `/ingest-jobs/:id/retry` | Requeue failed chunks of the same logical job |
 
@@ -67,6 +67,19 @@ curl -X POST http://localhost:3000/promotions \
     "value":"5000",
     "startsAt":"2026-08-21T00:00:00.000Z",
     "categoryId":"1"
+  }'
+```
+
+The ingest command is intentionally small; the checksum is produced by the uploader or storage provider and verified by the splitter worker:
+
+```bash
+curl -X POST http://localhost:3000/ingest-jobs \
+  -H 'content-type: application/json' \
+  -d '{
+    "objectKey":"vendor-500k.csv",
+    "sha256":"<64 lowercase hex characters>",
+    "vendorSequence":"2026082101",
+    "vendorUpdatedAt":"2026-08-21T00:00:00.000Z"
   }'
 ```
 
@@ -92,7 +105,7 @@ HTTP command ──transaction──> PostgreSQL domain rows + durable outbox
 
 The list endpoint reads the indexed `products.effective_price` projection. The high-traffic detail endpoint resolves currently committed rules with the same pure function, so it does not wait for a 50,000-row projection job. Every base-price writer writes `effective_price` atomically; the database check deliberately rejects partial price edits.
 
-CSV splitting is quote-aware and persists byte checkpoints. Chunk messages contain descriptors, not file bodies. Each chunk is claimed under a short fenced lease, parsed outside a transaction, then conditionally upserted by deterministic vendor source order. Promotion mutations and ingest-job creation use a transactional outbox; a relay crash may redeliver, so job/event identities and database writes are idempotent.
+CSV splitting is quote-aware and persists byte checkpoints. The HTTP command reads only metadata and the header; the first splitter worker streams the object to verify its submitted SHA-256. Continuations begin at proven record boundaries and therefore need no serialized quote state. Chunk messages contain descriptors, not file bodies. Each chunk is claimed under a short fenced lease, parsed outside a transaction, then conditionally upserted by vendor source order, captured source/product versions, and a non-regressing pricing epoch. Invalid records are counted; structural failures retry three times before dead-lettering the chunk. Promotion mutations and ingest-job creation use a transactional outbox; consumers consult durable event markers and ledger fences because relay crashes may redeliver.
 
 ## Correctness and tests
 
@@ -104,7 +117,7 @@ RUN_INTEGRATION=1 pnpm test:integration
 pnpm build
 ```
 
-The suite covers exact minor-unit arithmetic, deterministic conflict precedence, half-open validity, signed cursor tamper rejection, quoted-newline CSV boundaries, live-rule detail reads, and asynchronous projection convergence. GitHub Actions provisions PostgreSQL 16 and Redis 7 and runs the full suite.
+The suite covers exact minor-unit arithmetic, deterministic conflict precedence, half-open validity, signed cursor tamper rejection, complete range reads, quoted-newline boundaries, live-rule detail reads, stale epoch/source rejection, duplicate delivery, expired-lease fencing, ingest-versus-promotion ordering, row-level validation, dead-letter transition, and asynchronous projection convergence. GitHub Actions provisions PostgreSQL 16 and Redis 7 and runs the full suite.
 
 ## Scope honesty
 

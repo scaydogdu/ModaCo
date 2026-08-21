@@ -86,9 +86,9 @@ def main() -> None:
             "Retained the singleton serialization fence and documented its promotion-write bottleneck. Added monotonic per-row and readiness guards.",
         ),
         (
-            "The design grew into weeks of fault tests, retention systems, dashboards and full load gates, so it failed its own take-home gate.",
-            "Compared every proposed gate with the brief’s request for working code and a brief ADR; classified each decision by submission value and executable evidence.",
-            "Implemented the end-to-end spine and reduced demos. Kept cloud adapters, retention automation and full 1M/2,000-rps qualification as honest design-only extensions.",
+            "The first implementation claimed pricing/source fences and replay deduplication that its SQL did not enforce; range reading also assumed one read filled the buffer.",
+            "Traced update predicates and processed-event reads, then added stale-epoch/source, duplicate-delivery, lease-expiry, ingest/promotion-race and short-read tests.",
+            "Added explicit version/epoch guards, real marker lookup, complete range streaming, worker checksum verification and bounded dead-lettering; reran the 500k ingest evidence.",
         ),
     ]
     for row, values in zip(document.tables[2].rows[1:], challenge_rows):

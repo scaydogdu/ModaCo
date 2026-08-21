@@ -20,24 +20,24 @@ Input: generated CSV with 500,000 data records, including a quoted newline; `ING
 | Persisted products | 500,000 |
 | Chunks | 100 done / 0 failed |
 | Rows accepted / failed | 500,000 / 0 |
-| Pipeline elapsed time | 12.611 s |
-| Whole process wall time | 13.88 s |
-| Maximum resident set | 225,558,528 bytes (215.1 MiB) |
+| Pipeline elapsed time | 12.933 s |
+| Whole process wall time | 13.77 s |
+| Maximum resident set | 288,243,712 bytes (274.9 MiB) |
 
 This invoked the real immutable-file validation, streaming SHA-256, quote-aware byte splitter, durable job/chunk rows, application `resolvePrice`, guarded vendor-source upsert, and job completion logic. It called handlers sequentially rather than measuring BullMQ scheduling or concurrent worker throughput.
 
 ## Accessories flash sale
 
-Input: the ingested catalog contained 50,000 Accessories products. Two additional products were created during live sale validation, so the corrected recompute evidence covered 50,002 rows.
+Input: the ingested catalog contained 50,000 Accessories products. One additional product was created after the rule committed and before recomputation, so the corrected evidence covered 50,001 rows.
 
 | Result | Measurement |
 |---|---:|
-| Promotion command commit | 10 ms |
-| Projection ready | 1.140 s after command start |
-| Rows with the winning promotion | 50,002 / 50,002 |
+| Promotion command commit | 11 ms |
+| Projection ready | 1.728 s after command start |
+| Rows with the winning promotion | 50,001 / 50,001 |
 | New product base/effective price | 10,001 / 5,001 minor units |
-| Whole process wall time | 2.55 s |
-| Maximum resident set | 179,879,936 bytes (171.5 MiB) |
+| Whole process wall time | 2.60 s |
+| Maximum resident set | 194,166,784 bytes (185.2 MiB) |
 
 The first evidence attempt caught a text-alias ordering defect in numeric keyset pagination. The query selected `id::text AS id` and used unqualified `ORDER BY id`, causing PostgreSQL to sort the output alias lexicographically and skip IDs. The implementation now orders by qualified numeric `p.id`, and the integration suite includes a 10,005-row regression that crosses the lexical boundary.
 

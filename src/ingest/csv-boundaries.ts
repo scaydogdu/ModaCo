@@ -11,14 +11,16 @@ export interface SplitResult {
   complete: boolean;
 }
 
-export async function firstRecordBoundary(filePath: string): Promise<number> {
+export async function firstRecordBoundary(filePath: string, maxBytes = 64 * 1024): Promise<number> {
   const file = await open(filePath, "r");
   try {
-    const buffer = Buffer.allocUnsafe(64 * 1024);
+    const buffer = Buffer.allocUnsafe(Math.min(64 * 1024, maxBytes));
     let position = 0;
     let inQuotes = false;
     while (true) {
-      const { bytesRead } = await file.read(buffer, 0, buffer.length, position);
+      const remaining = maxBytes - position;
+      if (remaining <= 0) throw new Error(`CSV header exceeds ${maxBytes} bytes`);
+      const { bytesRead } = await file.read(buffer, 0, Math.min(buffer.length, remaining), position);
       if (bytesRead === 0) throw new Error("CSV has no complete header row");
       for (let index = 0; index < bytesRead; index += 1) {
         const byte = buffer[index]!;
@@ -30,6 +32,7 @@ export async function firstRecordBoundary(filePath: string): Promise<number> {
         }
       }
       position += bytesRead;
+      if (position >= maxBytes) throw new Error(`CSV header exceeds ${maxBytes} bytes`);
     }
   } finally {
     await file.close();

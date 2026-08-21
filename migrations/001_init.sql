@@ -141,6 +141,7 @@ CREATE TABLE ingest_jobs (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   object_key text NOT NULL,
   blob_sha256 text NOT NULL CHECK (blob_sha256 ~ '^[0-9a-f]{64}$'),
+  checksum_verified_at timestamptz,
   blob_size_bytes bigint NOT NULL CHECK (blob_size_bytes > 0),
   pricing_config_version text NOT NULL DEFAULT 'v1',
   vendor_sequence bigint NOT NULL,
@@ -158,11 +159,9 @@ CREATE TABLE ingest_jobs (
   last_error text,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
-  completed_at timestamptz
+  completed_at timestamptz,
+  UNIQUE (object_key, blob_sha256, pricing_config_version)
 );
-CREATE UNIQUE INDEX ingest_jobs_active_blob_idx
-  ON ingest_jobs (object_key, blob_sha256, pricing_config_version)
-  WHERE status <> 'failed';
 
 CREATE TABLE ingest_chunks (
   job_id uuid NOT NULL REFERENCES ingest_jobs(id) ON DELETE CASCADE,
@@ -170,7 +169,7 @@ CREATE TABLE ingest_chunks (
   byte_start bigint NOT NULL CHECK (byte_start >= 0),
   byte_end bigint NOT NULL CHECK (byte_end > byte_start),
   status text NOT NULL DEFAULT 'pending' CHECK (
-    status IN ('pending', 'processing', 'done', 'failed')
+    status IN ('pending', 'processing', 'done', 'failed', 'dead_letter')
   ),
   attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
   lease_token uuid,
@@ -186,7 +185,7 @@ CREATE TABLE ingest_chunks (
   )
 );
 CREATE INDEX ingest_chunks_pending_idx ON ingest_chunks (job_id, chunk_no)
-  WHERE status = 'pending';
+  WHERE status IN ('pending', 'failed');
 
 ALTER TABLE products
   ADD CONSTRAINT products_source_job_fk

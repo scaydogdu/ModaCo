@@ -73,8 +73,8 @@ export async function createProduct(input: CreateProductInput) {
 }
 
 export async function getProduct(id: string) {
-  const cached = await getCachedProduct(id);
-  if (cached) return { source: "cache", product: cached };
+  const cached = await getCachedProduct<ReturnType<typeof response>>(id);
+  if (cached) return cached;
   const client = await pool.connect();
   try {
     const result = await client.query<ProductRow>(
@@ -93,7 +93,7 @@ export async function getProduct(id: string) {
     });
     const product = response(row, live);
     await setCachedProduct(id, product);
-    return { source: "database", product };
+    return product;
   } finally {
     client.release();
   }
